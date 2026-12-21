@@ -5,12 +5,20 @@ public class PlayerMovement : MonoBehaviour
 {
     [SerializeField, Min(0f)] public float moveSpeed = 5f;
     [SerializeField, Min(0f)] private float jumpSpeed = 6f;
-    [SerializeField, Range(0.5f, 1f)] private float crouchScale = 0.6f;
+    [SerializeField, Range(0.5f, 1f)] private float crouchScale = 0.8f;
 
+    [SerializeField, Range(1f, 2.5f)] float jumpTempo = 1.65f;
+    [SerializeField, Range(1f, 2f)] float fallMultiplier = 1.35f;
     private Rigidbody body;
+    private ThirdPersonCamera view;
     private Vector3 direction;
     private Collider playerCollider;
-    private Vector3 standingScale;
+    public bool Grounded => grounded;
+    public bool Crouching => crouching;
+    public float CameraDrop => crouching ? standingHeight * (1f - crouchScale) : 0f;
+    private CapsuleCollider capsule;
+    private Vector3 standingCenter;
+    private float fullHeight;
     private float standingHeight;
     private bool grounded, jumpRequested, crouchHeld, crouching;
     private readonly Collider[] obstacles = new Collider[16];
@@ -19,6 +27,7 @@ public class PlayerMovement : MonoBehaviour
     {
         body = GetComponent<Rigidbody>();
         body.freezeRotation = true;
+        view = GetComponentInChildren<ThirdPersonCamera>();
         foreach (var candidate in GetComponents<Collider>())
         {
             if (!candidate.enabled || candidate.isTrigger) continue;
@@ -27,7 +36,13 @@ public class PlayerMovement : MonoBehaviour
         }
         if (playerCollider == null)
             playerCollider = gameObject.AddComponent<CapsuleCollider>();
-        standingScale = transform.localScale;
+        capsule = playerCollider as CapsuleCollider;
+        if (capsule != null)
+        {
+            standingCenter = capsule.center;
+            fullHeight = capsule.height;
+        }
+        body.sleepThreshold = 0f;
         standingHeight = playerCollider.bounds.size.y;
     }
 
@@ -38,6 +53,7 @@ public class PlayerMovement : MonoBehaviour
 
         // Houd de diagonale snelheid gelijk aan de rechte snelheid.
         direction = Vector3.ClampMagnitude(new Vector3(x, 0f, z), 1f);
+        if (view != null && view.isActiveAndEnabled) direction = view.Heading * direction;
         jumpRequested |= Input.GetKeyDown(KeyCode.Space);
         crouchHeld = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
     }
@@ -47,8 +63,19 @@ public class PlayerMovement : MonoBehaviour
         if (crouchHeld != crouching && (crouchHeld || CanStand()))
             SetCrouching(crouchHeld);
 
-        Vector3 velocity = direction * moveSpeed;
-        velocity.y = jumpRequested && grounded ? jumpSpeed : body.linearVelocity.y;
+        Vector3 velocity = direction * moveSpeed * (crouching ? .45f : 1f);
+        // Compress the flight time while retaining the original jump height.
+        bool takeoff = jumpRequested && grounded;
+        float dt = Time.fixedDeltaTime;
+        float gravity = -Physics.gravity.y;
+        float acceleration = gravity * jumpTempo * jumpTempo;
+        velocity.y = takeoff ? jumpSpeed * jumpTempo + .5f * acceleration * dt : body.linearVelocity.y;
+        if (takeoff || !grounded)
+        {
+            if (velocity.y < 0f) acceleration *= fallMultiplier;
+            // Unity already applies gravity once per physics step.
+            velocity.y -= (acceleration - gravity) * dt;
+        }
         body.linearVelocity = velocity;
         jumpRequested = false;
         grounded = false;
@@ -68,12 +95,10 @@ public class PlayerMovement : MonoBehaviour
 
     private void SetCrouching(bool value)
     {
-        // Houd de voeten op dezelfde hoogte, ook bij een pivot in het midden.
-        float bottom = playerCollider.bounds.min.y;
-        Vector3 scale = standingScale;
-        if (value) scale.y *= crouchScale;
-        transform.localScale = scale;
-        body.position += Vector3.up * (bottom - playerCollider.bounds.min.y);
+        if (capsule == null) return;
+        float height = value ? Mathf.Max(2f * capsule.radius, fullHeight * crouchScale) : fullHeight;
+        capsule.height = height;
+        capsule.center = standingCenter - Vector3.up * ((fullHeight - height) * .5f);
         crouching = value;
     }
 
